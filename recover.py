@@ -20,26 +20,9 @@ from settings import settings
 _SAT_CONFIG = SatelliteConfigGOES()
 
 
-# Expresión regular para extraer el timestamp de inicio del nombre de archivo
-_FILENAME_TIMESTAMP_RE = re.compile(r'_s(\d{4})(\d{3})(\d{2})(\d{2}).*')
-
-
 def filter_files_by_time(archivos_nc: list, fecha_jjj: str, horarios_list: list) -> list:
-    """
-    Filtra archivos NetCDF por fecha juliana y rango horario.
-    Compatible con archivos S3 (string) y rutas locales NetCDF.
-    """
-    archivos_filtrados = []
-    for archivo in archivos_nc:
-        nombre = archivo.name if hasattr(archivo, "name") else archivo
-        match = _FILENAME_TIMESTAMP_RE.search(nombre)
-        if match:
-            anio, dia_juliano, hora, minuto = match.groups()
-            if anio + dia_juliano == fecha_jjj:
-                archivo_min = horarios.minuto_de_archivo(hora, minuto)
-                if horarios.alguna_contiene(horarios_list, archivo_min):
-                    archivos_filtrados.append(archivo)
-    return archivos_filtrados
+    """Archivos del día `AAAAJJJ` que piden las ventanas; ver horarios.filtrar_nombres."""
+    return horarios.filtrar_nombres(archivos_nc, fecha_jjj, horarios_list)
 
 # Timestamp de inicio en los dos formatos de nombre que hay en Lustre:
 # `...G19-s20260760746.tgz` (árbol semanal) y `..._G19_s20262930001177_...nc`
@@ -201,19 +184,7 @@ class LustreRecoverFiles:
             return []
         self.logger.debug(f"    Filtrando por rangos horarios: {ventanas}")
 
-        archivos_filtrados_dia = []
-        for archivo in archivos_candidatos:
-            # sAAAAJJJHHMM, con `-s` en los .tgz y `_s` en los .nc.
-            m = _LUSTRE_TIMESTAMP_RE.search(archivo.name)
-            if not m or m.group(1) + m.group(2) != fecha_jjj:
-                continue
-            try:
-                archivo_min = horarios.minuto_de_archivo(m.group(3), m.group(4))
-            except ValueError:
-                continue
-            if horarios.alguna_contiene(ventanas, archivo_min):
-                archivos_filtrados_dia.append(archivo)
-        return archivos_filtrados_dia
+        return horarios.filtrar_nombres(archivos_candidatos, fecha_jjj, ventanas)
 
     def buscar_dia(self, query_dict: Dict, fecha_jjj: str, horarios_list: List[str], base_path: Optional[Path] = None):
         """Busca un día y dice en qué árbol: ("diario" | "semanal" | None, archivos).
@@ -577,7 +548,7 @@ class RecoverFiles:
                     archivo_min = (fecha_fallida_dt.hour * 60) + fecha_fallida_dt.minute
                     for horario_rango in horarios_list:
                         # Comprobar si la hora del archivo está dentro del rango horario.
-                        if horarios.alguna_contiene([horario_rango], archivo_min):
+                        if horarios.alcanza(horario_rango, archivo_min):
                             if horario_rango not in fechas_fallidas[fecha_key_original]:
                                 fechas_fallidas[fecha_key_original].append(horario_rango)
                             break # Encontrado el rango horario, pasar al siguiente archivo.

@@ -3,6 +3,8 @@ from config_base import SatelliteConfigBase
 from datetime import datetime, timedelta, time
 import logging
 
+import horarios
+
 log = logging.getLogger(__name__)
 
 # get_periodicity se llama dentro de bucles anidados (fecha x horario x item), asi
@@ -296,6 +298,15 @@ class SatelliteConfigGOES(SatelliteConfigBase):
                     start_minute = start_t.hour * 60 + start_t.minute
                     end_minute = end_t.hour * 60 + end_t.minute
                     minute_range = (end_minute - start_minute + 1) if end_minute >= start_minute else (1440 - start_minute) + end_minute + 1
+
+                    # Un instante es «el escaneo más cercano»: uno por banda o
+                    # producto, caiga o no en un minuto de la cadencia. Contarlo
+                    # con el bucle de abajo daba 0 en CONUS a las 11:00, porque
+                    # sólo miraba ese minuto (ver horarios.py).
+                    if horarios.es_instante(horario_str):
+                        for item in items_to_process:
+                            files_per_item[item] += 1
+                        continue
 
                     for item in items_to_process:
                         lookup_item = item

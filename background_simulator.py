@@ -150,9 +150,13 @@ class BackgroundSimulator():
             fecha_dt = datetime.strptime(fecha_jjj, "%Y%j")
             for horario_str in horarios_list:
                 try:
-                    inicio_min, fin_min, cruza = horarios.parsear(horario_str)
+                    # Un instante se simula como la recuperación: se miran los
+                    # escaneos de su alcance y se queda el más cercano.
+                    inicio_min, fin_min, cruza = horarios.alcance(horario_str)
+                    instante = horarios.parsear(horario_str)[0] if horarios.es_instante(horario_str) else None
                 except ValueError:
                     continue
+                objetivos_ventana = []
 
                 inicio_dt = fecha_dt + timedelta(minutes=inicio_min)
                 fin_dt = fecha_dt + timedelta(minutes=fin_min)
@@ -181,12 +185,22 @@ class BackgroundSimulator():
                             nombre_tgz = f"ABI-L2{dom_code}-M6_{sat_code}-{timestamp_archivo}.tgz"
 
                         fecha_ymd_str = etiqueta_dt.strftime("%Y%m%d")
-                        objetivos.append({
+                        objetivos_ventana.append({
                             "nombre_archivo": nombre_tgz,
                             "fecha_original_ymd": fecha_ymd_str,
-                            "horario_original": horario_str
+                            "horario_original": horario_str,
+                            "_minuto": etiqueta_dt.hour * 60 + etiqueta_dt.minute,
                         })
                     current_dt += timedelta(minutes=1)
+                if instante is not None and objetivos_ventana:
+                    # Empate (FD a las HH:05): el posterior, como horarios.seleccionar.
+                    objetivos_ventana = [min(
+                        objetivos_ventana,
+                        key=lambda o: (abs(o["_minuto"] - instante), -o["_minuto"]),
+                    )]
+                for o in objetivos_ventana:
+                    o.pop("_minuto")
+                objetivos.extend(objetivos_ventana)
 
         # 2. Simular recuperación de Lustre, S3 y fallos
         lustre_recuperados = []

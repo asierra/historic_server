@@ -167,60 +167,69 @@ class S3RecoverFiles:
             else:
                 raise ValueError(f"Formato de fecha no soportado: {fecha_jjj}")
             
+            # Primero se junta todo lo del día y después se filtra una vez: el
+            # más cercano a un instante se elige entre todas las horas que
+            # alcanza (el de las 11:00 puede estar en el prefijo de las 10), y
+            # filtrando hora por hora cada una elegía el suyo. De paso, una
+            # hora que dos ventanas comparten se lista una sola vez.
+            horas_del_dia = []
             for horario_str in horarios_list:
                 try:
                     horas_del_rango = horarios.horas_cubiertas(horario_str)
                 except ValueError:
                     self.logger.warning(f"Formato de horario inválido: {horario_str}. Se omite.")
                     continue
-                for hora in horas_del_rango:
-                    for s3_product_name in s3_product_names:
-                        s3_path_hora = f"{s3_bucket}/{s3_product_name}/{anio}/{dia_juliano}/{hora:02d}/"
-                        try:
-                            archivos_en_hora = None
-                            last_exc = None
-                            for attempt in range(self.retry_attempts):
-                                if _s3_circuit_breaker.is_open:
-                                    self.logger.warning(
-                                        f"S3 circuit breaker open — omitiendo ls en {s3_path_hora}"
-                                    )
-                                    archivos_en_hora = []
-                                    break
+                horas_del_dia += [h for h in horas_del_rango if h not in horas_del_dia]
+            nc_del_dia = []
+            for hora in horas_del_dia:
+                for s3_product_name in s3_product_names:
+                    s3_path_hora = f"{s3_bucket}/{s3_product_name}/{anio}/{dia_juliano}/{hora:02d}/"
+                    try:
+                        archivos_en_hora = None
+                        last_exc = None
+                        for attempt in range(self.retry_attempts):
+                            if _s3_circuit_breaker.is_open:
+                                self.logger.warning(
+                                    f"S3 circuit breaker open — omitiendo ls en {s3_path_hora}"
+                                )
+                                archivos_en_hora = []
+                                break
+                            try:
+                                archivos_en_hora = s3.ls(s3_path_hora)
+                                _s3_circuit_breaker.record_success()
+                                break
+                            except FileNotFoundError:
+                                archivos_en_hora = []
+                                break
+                            except Exception as e:
+                                _s3_circuit_breaker.record_failure()
+                                last_exc = e
+                                wait = self.retry_backoff * (2 ** attempt)
+                                time.sleep(wait)
+                        if archivos_en_hora is None:
+                            # Si después de reintentos sigue fallando, omitir esta hora
+                            if last_exc:
                                 try:
-                                    archivos_en_hora = s3.ls(s3_path_hora)
-                                    _s3_circuit_breaker.record_success()
-                                    break
-                                except FileNotFoundError:
-                                    archivos_en_hora = []
-                                    break
-                                except Exception as e:
-                                    _s3_circuit_breaker.record_failure()
-                                    last_exc = e
-                                    wait = self.retry_backoff * (2 ** attempt)
-                                    time.sleep(wait)
-                            if archivos_en_hora is None:
-                                # Si después de reintentos sigue fallando, omitir esta hora
-                                if last_exc:
-                                    try:
-                                        self.logger.debug(f"LS S3 falló {self.retry_attempts} veces en {s3_path_hora}: {last_exc}")
-                                    except Exception:
-                                        pass
-                                continue
-
-                            archivos_nc = [f for f in archivos_en_hora if f.endswith('.nc')]
-                            bandas_solicitadas = query_dict.get('bandas')
-                            if bandas_solicitadas:
-                                bandas_solicitadas_str = [str(b) for b in bandas_solicitadas]
-                                archivos_nc = [
-                                    f for f in archivos_nc
-                                    if any(f"C{b}" in f for b in bandas_solicitadas_str)
-                                ]
-
-                            archivos_filtrados = self.filter_files_by_time(archivos_nc, f"{anio}{dia_juliano}", horarios_list)
-
-                            objetivos_s3_a_descargar.update(archivos_filtrados)
-                        except FileNotFoundError:
+                                    self.logger.debug(f"LS S3 falló {self.retry_attempts} veces en {s3_path_hora}: {last_exc}")
+                                except Exception:
+                                    pass
                             continue
+
+                        archivos_nc = [f for f in archivos_en_hora if f.endswith('.nc')]
+                        bandas_solicitadas = query_dict.get('bandas')
+                        if bandas_solicitadas:
+                            bandas_solicitadas_str = [str(b) for b in bandas_solicitadas]
+                            archivos_nc = [
+                                f for f in archivos_nc
+                                if any(f"C{b}" in f for b in bandas_solicitadas_str)
+                            ]
+
+                        nc_del_dia.extend(archivos_nc)
+                    except FileNotFoundError:
+                        continue
+            objetivos_s3_a_descargar.update(
+                self.filter_files_by_time(nc_del_dia, f"{anio}{dia_juliano}", horarios_list)
+            )
 
         return {Path(f).name: f for f in objetivos_s3_a_descargar}
 
@@ -398,23 +407,4 @@ class S3RecoverFiles:
         return None
 
     def filter_files_by_time(self, archivos_nc: list, fecha_jjj: str, horarios_list: list) -> list:
-        archivos_filtrados = []
-        for archivo in archivos_nc:
-            nombre = archivo.name if hasattr(archivo, "name") else archivo
-            s_idx = nombre.find('_s')
-            e_idx = nombre.find('_e')
-            if s_idx == -1 or e_idx == -1:
-                continue
-            ts_str = nombre[s_idx+2:e_idx]
-            if len(ts_str) < 11:
-                continue
-            anio = ts_str[:4]
-            dia_juliano = ts_str[4:7]
-            hora = ts_str[7:9]
-            minuto = ts_str[9:11]
-            if anio + dia_juliano != fecha_jjj:
-                continue
-            archivo_hm = horarios.minuto_de_archivo(hora, minuto)
-            if horarios.alguna_contiene(horarios_list, archivo_hm):
-                archivos_filtrados.append(archivo)
-        return archivos_filtrados
+        return horarios.filtrar_nombres(archivos_nc, fecha_jjj, horarios_list)
